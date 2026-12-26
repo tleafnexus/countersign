@@ -10,6 +10,7 @@
   }
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 body { margin: 0; background: var(--paper); color: var(--ink); font: 1rem/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
 .narrow { max-width: 38rem; margin: 0 auto; padding: 0 1.25rem; }
 .wide { max-width: 72rem; margin: 0 auto; padding: 0 1.25rem; }

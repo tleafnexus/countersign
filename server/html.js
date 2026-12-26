@@ -1,9 +1,17 @@
 'use strict';
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+
 // html`...` builds a page and escapes every value put into it. Only the result of another html`...` goes in as it is.
 class Html { constructor(text) { this.text = text; } toString() { return this.text; } }
 const escape = v => String(v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const put = v => (v === null || v === undefined || v === false ? '' : v instanceof Html ? v.text : Array.isArray(v) ? v.map(put).join('') : escape(v));
 const html = (parts, ...values) => new Html(parts.reduce((out, part, i) => out + put(values[i - 1]) + part));
+
+// The address changes whenever the file does, so an update never leaves an old copy in the browser.
+const asset = Object.fromEntries(['style.css', 'page.js'].map(name => [name,
+  `/assets/${name}?v=${crypto.createHash('sha256').update(fs.readFileSync(path.join(__dirname, '..', 'public', name))).digest('hex').slice(0, 10)}`]));
 
 const EMPLOYER_NAMES = { public: 'Public', private: 'Private', nonprofit: 'Non-profit' };
 
@@ -14,9 +22,9 @@ function page({ title, body, nav = '', wide = false }) {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${title} · Countersign</title>
-<link rel="stylesheet" href="/assets/style.css">
+<link rel="stylesheet" href="${asset['style.css']}">
 <link rel="icon" href="/assets/icon.svg" type="image/svg+xml">
-<script src="/assets/page.js" defer></script>
+<script src="${asset['page.js']}" defer></script>
 </head>
 <body>
 <header class="top"><div class="${wide ? 'wide' : 'narrow'}"><a class="brand" href="/"><img src="/assets/icon.svg" alt="" width="28" height="28">Countersign</a>${nav}</div></header>

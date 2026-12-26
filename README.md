@@ -44,6 +44,8 @@ Countersign emails `ADMIN_EMAIL` about each registration, and sends a summary ev
 docker compose pull && docker compose up -d
 ```
 
+If you run it from a Git copy of this repository, `git pull && docker compose up -d --build` works too.
+
 The database updates itself when needed, after saving a copy named `before-update-…` in the backup folder.
 
 ## Backups

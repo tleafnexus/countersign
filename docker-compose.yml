@@ -1,7 +1,9 @@
 services:
   countersign:
+    # The ready-made image. Update with: docker compose pull && docker compose up -d
     image: ghcr.io/tleafnexus/countersign:latest
-    # build: .          # use this line instead of "image" to build from this folder
+    # In a Git copy of the repository you can build it yourself instead: git pull && docker compose up -d --build
+    build: .
     container_name: countersign
     restart: unless-stopped
     env_file: .env      # copy .env.example to .env and fill it in
