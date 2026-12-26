@@ -1,10 +1,10 @@
 # Countersign - a self-hosted registration portal
-FROM node:24-alpine AS build
+FROM node:26-alpine AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 
-FROM node:24-alpine
+FROM node:26-alpine
 WORKDIR /app
 ENV NODE_ENV=production DATA_DIR=/data BACKUP_DIR=/backups PUBLIC_PORT=7229 ADMIN_PORT=7230
 # su-exec drops to the "node" user; tzdata lets TZ set the hour of the nightly backup.
