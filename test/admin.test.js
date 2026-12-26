@@ -24,6 +24,10 @@ test('the admin page needs the password, and refuses forms from other sites', as
   assert.equal((await s.form(`${s.admin}/sign-in`, { password: 'wrong' })).status, 401);
   assert.equal((await s.form(`${s.admin}/sign-in`, { password: PASSWORD }, { origin: 'https://evil.example' })).status, 403);
   assert.equal((await fetch(`${s.admin}/`, { redirect: 'manual', headers: { cookie: `countersign_admin=${Date.now() + 1e9}.forged` } })).status, 303);
+  assert.equal((await s.form(`${s.admin}/sign-in`, { password: PASSWORD }, { origin: 'null' })).status, 403);
+  // With no-referrer, browsers send "Origin: null" from the admin page itself and nobody could sign in over HTTP.
+  assert.equal((await fetch(`${s.admin}/sign-in`)).headers.get('referrer-policy'), 'same-origin');
+  assert.equal((await s.form(`${s.admin}/sign-in`, { password: PASSWORD }, { origin: s.admin })).status, 303);
   await s.signIn();
   assert.equal((await s.adminGet('/')).status, 200);
   for (let i = 0; i < 10; i++) await s.form(`${s.admin}/sign-in`, { password: 'wrong' });

@@ -31,7 +31,9 @@ function createAdmin({ core, mailer, backups }) {
   const cookie = { httpOnly: true, sameSite: 'strict', secure: config.adminCookieSecure, path: '/' };
 
   app.use(express.urlencoded({ extended: false, limit: '50kb' }));
-  // Refuse a form sent from any other site, even if the browser attached the cookie.
+  // Refuse a form sent from any other site, even if the browser attached the cookie. Over plain HTTP a browser
+  // sends no Sec-Fetch-Site, so the check rests on Origin, which "no-referrer" would turn into "null".
+  app.use((req, res, next) => { res.set('Referrer-Policy', 'same-origin'); next(); });
   app.use((req, res, next) => {
     if (req.method !== 'POST') return next();
     const from = req.headers['sec-fetch-site'], origin = req.headers.origin;
