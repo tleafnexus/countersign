@@ -1,0 +1,15 @@
+services:
+  countersign:
+    image: ghcr.io/tleafnexus/countersign:latest
+    # build: .          # use this line instead of "image" to build from this folder
+    container_name: countersign
+    restart: unless-stopped
+    env_file: .env      # copy .env.example to .env and fill it in
+    ports:
+      - "7229:7229"     # the public site: point your reverse proxy or tunnel here
+      - "7230:7230"     # the admin page: for your own network only, never the internet
+    volumes:
+      - ./data:/data
+      # Nightly backups. Put them on a different disk or share than ./data,
+      # for example on Unraid: /mnt/user/backups/countersign:/backups
+      - ./backups:/backups
