@@ -2,7 +2,8 @@
 FROM node:24-alpine AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev
+# better-sqlite3 ships ready-made for Alpine. Without --ignore-scripts, npm tries to compile it anyway.
+RUN npm ci --omit=dev --ignore-scripts && node -e "new (require('better-sqlite3'))(':memory:').close()"
 
 FROM node:24-alpine
 WORKDIR /app

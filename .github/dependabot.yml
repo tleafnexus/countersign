@@ -7,6 +7,8 @@ updates:
   - package-ecosystem: docker
     directory: /
     schedule: { interval: monthly }
+    # Moving to a new Node.js release line is a decision, not a routine update.
+    ignore: [{ dependency-name: node, update-types: ["version-update:semver-major"] }]
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: monthly }
