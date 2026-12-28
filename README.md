@@ -33,6 +33,7 @@ Use a `MAIL_FROM` address that can receive replies, or set `CONTACT_EMAIL`.
 | Give someone a Supporter or Lifetime key | Open their registration, change the kind, and save |
 | Issue a key without the public form | Registrations → Add a registration |
 | Fix a name, re-send a key, or erase someone's details | Open their registration |
+| Void a mistaken, duplicate, test or refunded license, or undo that | Open their registration. To find voided ones, set Status to Voided |
 | Get the public keys to build into a program | Programs → the program |
 | Check on email or backups | Email, System |
 

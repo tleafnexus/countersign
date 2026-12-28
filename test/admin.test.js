@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
+const Database = require('better-sqlite3');
 const { start, person, PASSWORD, DAY } = require('./helpers');
 const { checkKey } = require('../server/keys');
 const { load } = require('../server/config');
@@ -78,6 +79,84 @@ test('erasing someone keeps only the proof of the license', async t => {
   const r = s.core.search()[0];
   assert.deepEqual([r.code, r.entity, r.kind, r.issued, r.employer_type], ['R-0001', 'Example County', 'lifetime', '2027-02-01', 'public']);
   assert.equal((await s.adminGet(`/registrations/${id}`)).status, 200);
+});
+
+test('voiding takes a license out of the lists and stops its key, and can be undone', async t => {
+  const s = await setUp(t);
+  const id = s.core.addByHand(person({ product: 'pact', kind: 'lifetime', employer_type: 'public' })), key = s.core.currentLicense(id).key_text;
+  s.core.addByHand(person({ product: 'pact', kind: 'lifetime', entity: 'Food Bank', email: 'food@example.org' }));
+  for (const reason of ['', 'toString']) assert.match((await s.adminPost(`/registrations/${id}/void`, { reason })).text, /Choose a reason\./);
+  assert.equal(s.core.counts().total, 2);
+
+  assert.match((await s.adminPost(`/registrations/${id}/void`, { reason: 'program' })).to, /voided/);
+  const c = s.core.counts();
+  assert.deepEqual([c.total, c.week, c.kind.lifetime, c.product.pact, c.employer.public], [1, 1, 1, 1, undefined]);
+  const list = (await s.adminGet('/')).text;
+  assert.doesNotMatch(list, /<td>Example County/); assert.match(list, /1 voided registration isn’t shown/);
+  assert.match((await s.adminGet('/?status=voided')).text, /<td>Example County[\s\S]*Voided: Wrong program/);
+  assert.doesNotMatch((await s.adminGet('/registrations.csv')).text, /Example County/);
+  assert.match((await s.adminGet('/registrations.csv?status=voided')).text, /Example County.*"program"/);
+
+  assert.equal((await s.api('keys/latest', { key })).status, 404);
+  assert.equal((await s.adminPost(`/registrations/${id}/resend`)).status, 400);
+  assert.equal((await s.adminPost(`/registrations/${id}`, person({ kind: 'supporter' }))).status, 400);
+  assert.equal((await s.adminPost(`/registrations/${id}/void`, { reason: 'test' })).status, 400);
+  await s.form(`${s.site}/lost-key`, { email: 'a.sample@example.gov' });
+  await s.mailer.run(); assert.equal(s.outbox.length, 0);
+  assert.equal(check(s, key).valid, true, 'a copy that has the key keeps working');
+
+  assert.match((await s.adminPost(`/registrations/${id}/undo-void`)).to, /restored/);
+  assert.deepEqual((await s.api('keys/latest', { key })).body, { status: 'current' });
+  assert.equal(s.core.counts().total, 2);
+  assert.equal((await s.adminPost(`/registrations/${id}/undo-void`)).status, 400);
+  assert.deepEqual(s.core.activityOf(id).map(a => a.action), ['void undone', 'license voided', 'registration added']);
+
+  await s.adminPost(`/registrations/${id}/erase`);
+  assert.match((await s.adminPost(`/registrations/${id}/void`, { reason: 'test' })).to, /voided/, 'erased details can still be voided');
+  assert.match((await s.adminPost(`/registrations/${id}/undo-void`)).to, /restored/);
+  assert.equal(s.core.addByHand(person({ product: 'pact', kind: 'lifetime' })), 3, 'IDs carry on');
+});
+
+test('voiding stops the confirmation link, the pickup and mail that is still waiting', async t => {
+  const s = await setUp(t), pickup_code = 'p'.repeat(43);
+  await s.api('registrations', person({ product: 'pact', pickup_code }));
+  assert.equal((await s.adminPost('/registrations/1/void', { reason: 'test' })).status, 400, 'an unconfirmed request is deleted instead');
+  await s.mailer.run();
+  const link = s.site + s.linkIn(s.outbox[0]);
+  s.mail.fail = true;
+  await s.form(link, {}); await s.mailer.run();
+  s.core.voidLicense(1, 'test');
+  s.mail.fail = false; s.time.at = new Date(+s.time.at + 3600e3); await s.mailer.run();
+  assert.deepEqual(s.outbox.filter(m => /license key/.test(m.subject)), []);
+  assert.equal((await s.form(link, {})).status, 404);
+  assert.equal((await s.api('registrations/pickup', { pickup_code })).status, 404);
+  s.core.undoVoid(1);
+  assert.equal((await s.api('registrations/pickup', { pickup_code })).body.status, 'ready');
+});
+
+test('a voided license is not reissued when a signing key is stolen, but is when the void is undone', async t => {
+  const s = await setUp(t), id = s.core.addByHand(person({ product: 'pact', kind: 'lifetime' }));
+  s.core.voidLicense(id, 'duplicate');
+  assert.equal(s.core.switchToSpare('pact', s.spare, true).reissued, 0);
+  await s.mailer.run(); assert.equal(s.outbox.length, 0);
+  assert.match((await s.adminPost(`/registrations/${id}/undo-void`)).to, /renewed/);
+  assert.equal(check(s, s.core.currentLicense(id).key_text).license.kid, 'k2');
+});
+
+test('a database from the first version is updated in place, after a copy is saved', async t => {
+  const s = await setUp(t), id = s.core.addByHand(person({ product: 'pact', kind: 'lifetime' })), key = s.core.currentLicense(id).key_text;
+  const dataDir = path.join(s.dir, 'old');
+  fs.mkdirSync(dataDir);
+  const file = path.join(dataDir, 'countersign.sqlite');
+  s.db.prepare('VACUUM INTO ?').run(file);
+  const old = new Database(file);
+  old.exec('ALTER TABLE registrations DROP COLUMN voided_at; ALTER TABLE registrations DROP COLUMN void_reason'); old.pragma('user_version = 1'); old.close();
+  const app = create({ ...s.config, dataDir });
+  t.after(() => app.db.close());
+  assert.equal(app.core.currentLicense(id).key_text, key);
+  assert.equal(app.core.counts().total, 1);
+  app.core.voidLicense(id, 'test'); assert.equal(app.core.counts().total, 0);
+  assert.ok(fs.readdirSync(s.config.backupDir).some(f => f.startsWith('before-update-1-')));
 });
 
 test('a stolen signing key is replaced by the spare, and its keys are reissued', async t => {

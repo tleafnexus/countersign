@@ -5,10 +5,11 @@ const crypto = require('crypto');
 const express = require('express');
 const { html, page, field, select, employerField, keyBox, EMPLOYER_NAMES } = require('./html');
 const { base, limiter, finish } = require('./web');
-const { KINDS, LIMITS, UserError } = require('./core');
+const { KINDS, VOID_REASONS, LIMITS, UserError } = require('./core');
 
 const HOUR = 3600e3;
 const STATUS = { confirmed: 'Confirmed', pending: 'Not confirmed', erased: 'Details erased' };
+const statusOf = r => (r.voided_at ? `Voided: ${VOID_REASONS[r.void_reason]}` : STATUS[r.status]);
 const KEY_STATE = {
   active: 'Signs new keys', spare: 'Spare, kept offline', retired: 'No longer signs, still accepted',
   stolen: 'Stolen. Remove it from the program', dropped: 'Never used. Remove it from the program',
@@ -68,7 +69,7 @@ function createAdmin({ core, mailer, backups }) {
   const filters = q => Object.fromEntries(['q', 'product', 'kind', 'employer', 'status', 'from', 'to'].map(k => [k, typeof q[k] === 'string' ? q[k] : '']));
   const PAGE = 100;
   app.get('/', (req, res) => {
-    const f = filters(req.query), c = core.counts(), rows = core.search(f), products = core.products();
+    const f = filters(req.query), c = core.counts(), rows = core.search(f), hidden = f.status ? 0 : core.search({ ...f, status: 'voided' }).length, products = core.products();
     const n = Math.max(1, Math.min(Math.ceil(rows.length / PAGE) || 1, parseInt(req.query.page, 10) || 1));
     const link = extra => `?${new URLSearchParams(Object.entries({ ...f, ...extra }).filter(([, v]) => v))}`;
     res.send(show('Registrations', html`<h1>Registrations</h1>
@@ -78,19 +79,20 @@ ${field('q', 'Search', { value: f.q, type: 'search' })}
 ${select('product', 'Program', [['', 'All'], ...products.map(p => [p.code, p.name])], { value: f.product })}
 ${select('kind', 'Kind', [['', 'All'], ...KINDS.map(k => [k, k])], { value: f.kind })}
 ${select('employer', 'Employer', [['', 'All'], ...Object.entries(EMPLOYER_NAMES), ['none', 'Not given']], { value: f.employer })}
-${select('status', 'Status', [['', 'All'], ...Object.entries(STATUS)], { value: f.status })}
+${select('status', 'Status', [['', 'All but voided'], ...Object.entries(STATUS), ['voided', 'Voided']], { value: f.status })}
 ${field('from', 'Issued from', { value: f.from, type: 'date' })}
 ${field('to', 'Issued to', { value: f.to, type: 'date' })}
 <button>Filter</button></form>
 <p class="actions"><a class="button" href="/registrations/new">Add a registration</a><a class="button plain" href="/registrations.csv${link({})}">Export these to CSV</a></p>
-${table(['ID', 'Registered to', 'Contact', 'Program', 'Employer', 'Kind', 'Issued', 'Status'], rows.slice((n - 1) * PAGE, n * PAGE).map(r => html`<tr><td class="nowrap"><a href="/registrations/${r.id}">${r.code || 'Open'}</a></td><td>${r.entity}</td><td>${r.contact}<br><span class="quiet">${r.email}</span></td><td>${r.product}</td><td>${EMPLOYER_NAMES[r.employer_type] || ''}</td><td>${r.kind}</td><td class="nowrap">${r.issued}</td><td>${STATUS[r.status]}</td></tr>`), Object.values(f).some(Boolean) ? 'Nothing matches those filters.' : 'No one has registered yet.')}
+${table(['ID', 'Registered to', 'Contact', 'Program', 'Employer', 'Kind', 'Issued', 'Status'], rows.slice((n - 1) * PAGE, n * PAGE).map(r => html`<tr><td class="nowrap"><a href="/registrations/${r.id}">${r.code || 'Open'}</a></td><td>${r.entity}</td><td>${r.contact}<br><span class="quiet">${r.email}</span></td><td>${r.product}</td><td>${EMPLOYER_NAMES[r.employer_type] || ''}</td><td>${r.kind}</td><td class="nowrap">${r.issued}</td><td>${statusOf(r)}</td></tr>`), Object.values(f).some(Boolean) ? 'Nothing matches those filters.' : hidden ? 'No registrations to show.' : 'No one has registered yet.')}
+${hidden ? html`<p class="quiet">${hidden} voided ${hidden === 1 ? 'registration isn’t' : 'registrations aren’t'} shown. <a href="${link({ status: 'voided' })}">Show voided</a></p>` : ''}
 ${rows.length > PAGE ? html`<p class="actions">${n > 1 ? html`<a href="${link({ page: n - 1 })}">Newer</a>` : ''}<span class="quiet">Page ${n} of ${Math.ceil(rows.length / PAGE)}</span>${n * PAGE < rows.length ? html`<a href="${link({ page: n + 1 })}">Older</a>` : ''}</p>` : ''}`));
   });
 
   app.get('/registrations.csv', (req, res) => {
     // A cell that starts like a formula gets a quote mark, so a spreadsheet shows it instead of running it.
     const cell = v => { const s = String(v ?? ''); return `"${(/^[=+\-@\t\r]/.test(s) ? `'${s}` : s).replace(/"/g, '""')}"`; };
-    const cols = ['code', 'product', 'status', 'entity', 'contact', 'email', 'role', 'employer_type', 'use_case', 'news', 'kind', 'issued', 'expires', 'confirmed_at', 'source', 'notes'];
+    const cols = ['code', 'product', 'status', 'entity', 'contact', 'email', 'role', 'employer_type', 'use_case', 'news', 'kind', 'issued', 'expires', 'confirmed_at', 'source', 'notes', 'voided_at', 'void_reason'];
     core.log('registrations exported');
     res.set('Content-Disposition', 'attachment; filename="countersign-registrations.csv"').type('text/csv; charset=utf-8')
       .send(`\ufeff${[cols, ...core.search(filters(req.query)).map(r => cols.map(c => r[c]))].map(r => r.map(cell).join(',')).join('\r\n')}\r\n`);
@@ -128,23 +130,28 @@ ${kindSelect(v.kind, e.kind)}${details(v, e, true)}
     return show(title, html`<p><a href="/">All registrations</a></p><h1>${title}: ${r.entity}</h1>
 ${note ? html`<p class="note" role="status">${note}</p>` : ''}
 <div class="columns"><section>
-<dl class="facts"><dt>Status</dt><dd>${STATUS[r.status]}</dd><dt>Program</dt><dd>${r.product}</dd><dt>Requested</dt><dd>${when(r.created_at)}, ${{ web: 'on the website', program: 'from inside the program', admin: 'added here' }[r.source]}</dd>
+<dl class="facts"><dt>Status</dt><dd>${statusOf(r)}</dd>${r.voided_at ? html`<dt>Voided</dt><dd>${when(r.voided_at)}</dd>` : ''}<dt>Program</dt><dd>${r.product}</dd><dt>Requested</dt><dd>${when(r.created_at)}, ${{ web: 'on the website', program: 'from inside the program', admin: 'added here' }[r.source]}</dd>
 ${r.confirmed_at ? html`<dt>Confirmed</dt><dd>${when(r.confirmed_at)}, ${r.confirmed_by === 'email' ? 'by email' : 'by hand'}</dd>` : ''}
 ${l ? html`<dt>Kind</dt><dd>${l.kind}</dd><dt>First issued</dt><dd>${l.issued}</dd>${l.expires ? html`<dt>Good through</dt><dd>${l.expires}</dd>` : ''}<dt>Signed with</dt><dd>${l.kid}</dd>` : ''}
 <dt>Wants news</dt><dd>${r.news ? 'Yes' : 'No'}</dd></dl>
-${l?.key_text ? keyBox(l.key_text) : ''}
+${r.voided_at ? html`<p class="note">This license is left out of your totals, and its key is no longer sent or updated. A copy that already has the key keeps working.</p>` : ''}
+${l?.key_text && !r.voided_at ? keyBox(l.key_text) : ''}
 <div class="actions">
-${r.status === 'confirmed' && r.email ? html`<form method="post" action="/registrations/${r.id}/resend"><button>Email the key again</button></form>` : ''}
+${r.voided_at ? html`<form method="post" action="/registrations/${r.id}/undo-void"><button>Undo the void</button></form>` : ''}
+${r.status === 'confirmed' && r.email && !r.voided_at ? html`<form method="post" action="/registrations/${r.id}/resend"><button>Email the key again</button></form>` : ''}
 ${r.status === 'pending' ? html`<form method="post" action="/registrations/${r.id}/confirm" data-ask="Issue a key without email confirmation?"><button>Confirm by hand</button></form>` : ''}
 ${r.status !== 'erased' ? html`<form method="post" action="/registrations/${r.id}/erase" data-ask="${r.status === 'pending' ? 'Delete this unconfirmed request?' : 'Erase this person’s details? The key can’t be re-sent afterwards, and this can’t be undone.'}"><button class="danger">${r.status === 'pending' ? 'Delete the request' : 'Erase contact details'}</button></form>` : ''}
 </div>
+${r.status !== 'pending' && !r.voided_at ? html`<h2>Void this license</h2>
+<p class="quiet">For a mistake, a duplicate, a test or a refund. It leaves your list and totals, and its key is no longer sent or updated. A copy that already has the key keeps working. You can undo this.</p>
+<form method="post" action="/registrations/${r.id}/void" novalidate>${select('reason', 'Reason', [['', 'Choose a reason'], ...Object.entries(VOID_REASONS)], { error: e.reason })}<button class="danger">Void</button></form>` : ''}
 <h2>History</h2>${table(['When', 'What', ''], core.activityOf(r.id).map(a => html`<tr><td class="nowrap">${when(a.at)}</td><td>${a.action}</td><td>${a.detail}</td></tr>`), 'Nothing yet.')}
-</section><section>${r.status === 'erased' ? '' : html`<h2>Correct or upgrade</h2>
+</section><section>${r.status === 'erased' || r.voided_at ? '' : html`<h2>Correct or upgrade</h2>
 ${r.status === 'confirmed' ? html`<p class="quiet">Changing the kind, the name or the contact makes a new key with the same ID and issue date. Programs that check for updates pick it up by themselves.</p>` : ''}
 <form method="post" action="/registrations/${r.id}" novalidate>${r.status === 'confirmed' ? kindSelect(v.kind || l.kind, e.kind) : ''}${details(v, e, r.source === 'admin')}
 ${r.status === 'confirmed' ? html`<label class="choice"><input type="checkbox" name="send" value="1" checked> If a new key is made, email it to them</label>` : ''}<button>Save</button></form>`}</section></div>`);
   }
-  const NOTES = { saved: 'Saved.', reissued: 'Saved, and a new key was made.', resent: 'The key is on its way.', confirmed: 'Confirmed. The key has been issued and emailed.', erased: 'The contact details have been erased.' };
+  const NOTES = { saved: 'Saved.', reissued: 'Saved, and a new key was made.', resent: 'The key is on its way.', confirmed: 'Confirmed. The key has been issued and emailed.', erased: 'The contact details have been erased.', voided: 'Voided.', restored: 'The void has been undone.', renewed: 'The void has been undone. The signing key was replaced in the meantime, so a new license key was made. It hasn’t been emailed.' };
   app.get('/registrations/:id', (req, res) => { const r = find(req); res.send(detailPage(r, r, {}, Object.hasOwn(NOTES, req.query.done || '') ? NOTES[req.query.done] : '')); });
   app.post('/registrations/:id', (req, res) => {
     const r = find(req);
@@ -153,8 +160,16 @@ ${r.status === 'confirmed' ? html`<label class="choice"><input type="checkbox" n
       res.status(400).send(detailPage(r, req.body, e.fields));
     }
   });
-  app.post('/registrations/:id/resend', (req, res) => { const r = find(req); if (r.status === 'confirmed') { core.mailKey(r.id, 'resent'); core.log('key re-sent', '', r.id); send(); } res.redirect(303, `/registrations/${r.id}?done=resent`); });
+  app.post('/registrations/:id/resend', (req, res) => { const r = find(req); if (r.status !== 'confirmed' || r.voided_at) throw new UserError('That key can’t be sent.'); core.mailKey(r.id, 'resent'); core.log('key re-sent', '', r.id); send(); res.redirect(303, `/registrations/${r.id}?done=resent`); });
   app.post('/registrations/:id/confirm', (req, res) => { const r = find(req); core.confirm(r.id, 'admin'); send(); res.redirect(303, `/registrations/${r.id}?done=confirmed`); });
+  app.post('/registrations/:id/void', (req, res) => {
+    const r = find(req);
+    try { core.voidLicense(r.id, req.body.reason); res.redirect(303, `/registrations/${r.id}?done=voided`); } catch (e) {
+      if (!(e instanceof UserError) || !e.fields.reason) throw e;
+      res.status(400).send(detailPage(r, r, e.fields));
+    }
+  });
+  app.post('/registrations/:id/undo-void', (req, res) => { const r = find(req); res.redirect(303, `/registrations/${r.id}?done=${core.undoVoid(r.id).reissued ? 'renewed' : 'restored'}`); });
   app.post('/registrations/:id/erase', (req, res) => { const r = find(req); core.erase(r.id); res.redirect(303, r.status === 'pending' ? '/' : `/registrations/${r.id}?done=erased`); });
 
   // ---- Programs and their signing keys ----
