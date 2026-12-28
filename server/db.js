@@ -43,6 +43,10 @@ CREATE TABLE activity (
   registration_id INTEGER REFERENCES registrations(id)
 );
 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+`, `
+-- A voided registration keeps its status, so undoing the void puts it back as it was.
+ALTER TABLE registrations ADD COLUMN voided_at TEXT;
+ALTER TABLE registrations ADD COLUMN void_reason TEXT;
 `];
 
 function open(config) {

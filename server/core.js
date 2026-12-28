@@ -11,6 +11,7 @@ const PENDING_KEEP = 30 * DAY;       // unconfirmed requests are deleted after t
 const MAILS_PER_ADDRESS = 3;         // confirmation or lost-key emails to one address in a day
 const KINDS = ['registered', 'supporter', 'lifetime'];
 const EMPLOYER_TYPES = ['public', 'private', 'nonprofit'];
+const VOID_REASONS = { program: 'Wrong program', duplicate: 'Duplicate', test: 'Test', refund: 'Refund', other: 'Other' };
 const LIMITS = { entity: 120, contact: 80, email: 254, role: 80, use_case: 1000 };
 
 // A message that is safe to show to whoever caused it. fields names the form fields at fault.
@@ -121,7 +122,7 @@ function createCore({ db, config, clock = () => new Date() }) {
       run("UPDATE signing_keys SET state = 'active', private_key = ? WHERE id = ?", seal(secret, labelOf(spare)), spare.id);
       let reissued = 0;
       if (stolen) {
-        for (const l of all('SELECT l.*, r.email FROM licenses l JOIN registrations r ON r.id = l.registration_id WHERE l.current = 1 AND l.kid = ? AND r.product = ? AND r.status = \'confirmed\'', old.kid, code)) {
+        for (const l of all('SELECT l.*, r.email FROM licenses l JOIN registrations r ON r.id = l.registration_id WHERE l.current = 1 AND l.kid = ? AND r.product = ? AND r.status = \'confirmed\' AND r.voided_at IS NULL', old.kid, code)) {
           issue(l.registration_id, { kind: l.kind, expires: l.expires, reason: 'signing key replaced' });
           mailKey(l.registration_id, 'replaced'); reissued++;
         }
@@ -148,7 +149,7 @@ function createCore({ db, config, clock = () => new Date() }) {
 
   function mailKey(registrationId, why = 'issued') {
     const r = registration(registrationId), p = product(r.product), l = currentLicense(r.id);
-    if (!r.email || !l) return false;
+    if (!r.email || !l || r.voided_at) return false;
     const opening = {
       issued: `Thank you for registering ${p.name}. Here is your license key.`,
       resent: `Here is your license key for ${p.name}, as requested.`,
@@ -220,7 +221,7 @@ function createCore({ db, config, clock = () => new Date() }) {
     });
   }
 
-  const byConfirmToken = secret => get('SELECT * FROM registrations WHERE confirm_hash = ? AND confirm_expires > ?', hash(secret), now());
+  const byConfirmToken = secret => get('SELECT * FROM registrations WHERE confirm_hash = ? AND confirm_expires > ? AND voided_at IS NULL', hash(secret), now());
 
   // Pressing the button twice, or going back to the link, shows the same key again.
   function confirmByToken(secret) {
@@ -293,6 +294,7 @@ function createCore({ db, config, clock = () => new Date() }) {
     return tx(() => {
       const r = registration(id);
       if (!r || r.status === 'erased') throw new UserError('That registration can’t be changed.');
+      if (r.voided_at) throw new UserError('That registration is voided. Undo that first.');
       const f = cleanForm(input, { emailRequired: r.source !== 'admin' }), notes = paragraph(input.notes).slice(0, 5000);
       run('UPDATE registrations SET entity = ?, contact = ?, email = ?, role = ?, use_case = ?, employer_type = ?, notes = ? WHERE id = ?', f.entity, f.contact, f.email, f.role, f.use_case, f.employer_type, notes, id);
       if (r.status !== 'confirmed') return { reissued: false };
@@ -303,6 +305,33 @@ function createCore({ db, config, clock = () => new Date() }) {
         if (input.send === '1') mailKey(id, 'updated');
       }
       log('registration changed', kind !== before.kind ? `${before.kind} to ${kind}` : '', id);
+      return { reissued };
+    });
+  }
+
+  // Takes a mistaken or refunded license out of the lists and totals, and stops handing out its key. The record
+  // and its ID stay. Programs check keys by themselves, so a copy that already has the key keeps working.
+  function voidLicense(id, reason) {
+    if (!Object.hasOwn(VOID_REASONS, reason ?? '')) throw new UserError('Please check the form.', { fields: { reason: 'Choose a reason.' } });
+    tx(() => {
+      const r = registration(id);
+      if (!r || r.status === 'pending' || r.voided_at) throw new UserError('That registration can’t be voided.');
+      run('UPDATE registrations SET voided_at = ?, void_reason = ? WHERE id = ?', now(), reason, id);
+      const text = currentLicense(id)?.key_text;
+      if (text) run("DELETE FROM mail WHERE type = 'key' AND sent_at IS NULL AND recipient = ? AND instr(body, ?) > 0", r.email, text);
+      log('license voided', VOID_REASONS[reason], id);
+    });
+  }
+  function undoVoid(id) {
+    return tx(() => {
+      const r = registration(id);
+      if (!r?.voided_at) throw new UserError('That registration isn’t voided.');
+      run('UPDATE registrations SET voided_at = NULL, void_reason = NULL WHERE id = ?', id);
+      log('void undone', '', id);
+      // If the signing key was stolen in the meantime, this license missed being reissued.
+      const l = currentLicense(id);
+      const reissued = r.status === 'confirmed' && get('SELECT state FROM signing_keys WHERE product = ? AND kid = ?', r.product, l.kid).state === 'stolen';
+      if (reissued) issue(id, { kind: l.kind, expires: l.expires, reason: 'signing key replaced' });
       return { reissued };
     });
   }
@@ -329,7 +358,7 @@ function createCore({ db, config, clock = () => new Date() }) {
     if (!isEmail(address)) throw new UserError('Please check the form.', { fields: { email: 'Enter an email address, such as name@example.org.' } });
     if (mailsToday('lost', address) >= MAILS_PER_ADDRESS) return;
     const rows = all(`SELECT r.code, r.entity, l.key_text, p.name FROM registrations r JOIN licenses l ON l.registration_id = r.id AND l.current = 1
-      JOIN products p ON p.code = r.product WHERE r.email = ? AND r.status = 'confirmed' ORDER BY r.id`, address);
+      JOIN products p ON p.code = r.product WHERE r.email = ? AND r.status = 'confirmed' AND r.voided_at IS NULL ORDER BY r.id`, address);
     if (!rows.length) return;
     queue('lost', address, rows.length === 1 ? `Your ${rows[0].name} license key` : 'Your license keys',
       ['Here is what is registered to this email address.', ...rows.map(r => `${r.name}, registered to ${r.entity} (${r.code}):\n\n${r.key_text}`), 'If you didn’t ask for this, you can ignore it. Only this address was sent the keys.'].join('\n\n'));
@@ -338,18 +367,19 @@ function createCore({ db, config, clock = () => new Date() }) {
   // ---- Requests from programs ----
   function pickup(code) {
     const r = typeof code === 'string' && get('SELECT * FROM registrations WHERE pickup_hash = ?', hash(code));
-    if (!r || (r.status === 'pending' ? r.confirm_expires : r.pickup_expires) <= now()) throw new UserError('That registration wasn’t found. It may have expired.', { status: 404 });
+    if (!r || r.voided_at || (r.status === 'pending' ? r.confirm_expires : r.pickup_expires) <= now()) throw new UserError('That registration wasn’t found. It may have expired.', { status: 404 });
     if (r.status === 'pending') return { status: 'pending' };
     return { status: 'ready', key: currentLicense(r.id).key_text };
   }
   function latest(text) {
     const l = get('SELECT * FROM licenses WHERE key_text = ?', keys.tidy(text));
     const current = l && currentLicense(l.registration_id);
-    if (!current) throw new UserError('That key wasn’t found.', { status: 404 });
+    if (!current || registration(l.registration_id).voided_at) throw new UserError('That key wasn’t found.', { status: 404 });
     return current.id === l.id ? { status: 'current' } : { status: 'updated', key: current.key_text };
   }
 
   // ---- Lists for the admin page ----
+  // Voided registrations are left out unless status asks for them.
   function search({ q = '', product: code = '', kind = '', employer = '', status = '', from = '', to = '' } = {}) {
     const where = [], args = [];
     const add = (sql, ...a) => { where.push(sql); args.push(...a); };
@@ -360,18 +390,19 @@ function createCore({ db, config, clock = () => new Date() }) {
     if (code) add('r.product = ?', code);
     if (kind) add('l.kind = ?', kind);
     if (employer) add('r.employer_type = ?', employer === 'none' ? '' : employer);
-    if (status) add('r.status = ?', status);
+    add(`r.voided_at IS ${status === 'voided' ? 'NOT NULL' : 'NULL'}`);
+    if (status && status !== 'voided') add('r.status = ?', status);
     if (/^\d{4}-\d{2}-\d{2}$/.test(from)) add('l.issued >= ?', from);
     if (/^\d{4}-\d{2}-\d{2}$/.test(to)) add('l.issued <= ?', to);
     return all(`SELECT r.*, l.kind, l.issued, l.expires, l.kid FROM registrations r LEFT JOIN licenses l ON l.registration_id = r.id AND l.current = 1
-      ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY r.id DESC`, ...args);
+      WHERE ${where.join(' AND ')} ORDER BY r.id DESC`, ...args);
   }
   function counts() {
-    const by = column => Object.fromEntries(all(`SELECT ${column} k, COUNT(*) n FROM registrations r JOIN licenses l ON l.registration_id = r.id AND l.current = 1 WHERE r.status <> 'pending' GROUP BY 1`).map(x => [x.k, x.n]));
+    const by = column => Object.fromEntries(all(`SELECT ${column} k, COUNT(*) n FROM registrations r JOIN licenses l ON l.registration_id = r.id AND l.current = 1 WHERE r.status <> 'pending' AND r.voided_at IS NULL GROUP BY 1`).map(x => [x.k, x.n]));
     return {
-      total: get("SELECT COUNT(*) n FROM registrations WHERE status <> 'pending'").n,
+      total: get("SELECT COUNT(*) n FROM registrations WHERE status <> 'pending' AND voided_at IS NULL").n,
       pending: get("SELECT COUNT(*) n FROM registrations WHERE status = 'pending'").n,
-      week: get("SELECT COUNT(*) n FROM registrations WHERE confirmed_at > ?", later(-7 * DAY)).n,
+      week: get("SELECT COUNT(*) n FROM registrations WHERE confirmed_at > ? AND voided_at IS NULL", later(-7 * DAY)).n,
       employer: by('r.employer_type'), kind: by('l.kind'), product: by('r.product'),
     };
   }
@@ -387,8 +418,8 @@ function createCore({ db, config, clock = () => new Date() }) {
   return {
     db, config, now, later, setting, setSetting, log, products, product, signingKeys, publicKeys, createProduct, editProduct, switchToSpare,
     replaceSpare, unreadableKeys, registration, currentLicense, licensesOf, requestRegistration, byConfirmToken, confirmByToken, confirm,
-    addByHand, edit, erase, resendLost, mailKey, pickup, latest, search, counts, activity, activityOf, cleanUp, queue,
+    addByHand, edit, voidLicense, undoVoid, erase, resendLost, mailKey, pickup, latest, search, counts, activity, activityOf, cleanUp, queue,
   };
 }
 
-module.exports = { createCore, UserError, KINDS, EMPLOYER_TYPES, LIMITS };
+module.exports = { createCore, UserError, KINDS, EMPLOYER_TYPES, VOID_REASONS, LIMITS };

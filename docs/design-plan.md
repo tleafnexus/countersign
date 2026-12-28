@@ -76,7 +76,7 @@ The owner changes the kind on the admin page, and Countersign issues a new key a
 **Safeguards**
 
 - PACT installs a new key only if the signature is valid and the product and registration ID match.
-- A check can never remove a key, lower its kind, or add or shorten an end date. Anything like that has to be pasted in by an admin.
+- A check can never remove a key, lower its kind, or add or shorten an end date. Anything like that has to be pasted in by an admin. Once there is a paid edition, there is one exception: PACT can add an end date if an admin pressed the button and agrees to the date shown.
 - The new key keeps the original issue date, so grandfathering still holds.
 - If Countersign can’t be reached, PACT says so and carries on as before.
 
@@ -160,7 +160,7 @@ These rules only concern paid term keys. Free and lifetime keys carry no end dat
 | Signing key | Product, `kid`, public key, encrypted private key, whether it is in use |
 | Registration | ID, product, entity, contact, role, type of employer, email, use case, confirmed date, private notes. Type of employer is never put in the key |
 | Issued key | The exact key text, kind, issue date, optional end date, registration it belongs to |
-| Activity log | Keys issued and re-sent, corrections, admin sign-ins |
+| Activity log | Keys issued and re-sent, corrections, voids, admin sign-ins |
 
 Countersign keeps the exact key text, so a re-sent key is identical to the original. If a name needs correcting, the replacement key keeps the original issue date. That date is the proof for grandfathering.
 
@@ -168,6 +168,7 @@ Countersign keeps the exact key text, so a re-sent key is identical to the origi
 
 - List, search and filter registrations by product, kind, type of employer and date, and export them to CSV. Totals show how many are public, private and non-profit.
 - Re-send a key, correct a registration, or confirm one by hand.
+- Void a license made by mistake, or one that was a duplicate, a test or refunded. It leaves the list and totals, and its key is no longer sent or updated. The record and ID stay, and a void can be undone. A copy that already has the key keeps working.
 - Issue a key of any kind by hand, such as Lifetime keys for the first test sites.
 - Add a product, create its signing keys, and copy the public key to build into the program.
 

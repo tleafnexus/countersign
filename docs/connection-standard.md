@@ -171,9 +171,20 @@ The program installs the new key only if all of these are true:
 - It passes every check in this standard.
 - The `product` and `id` match the installed key.
 - It doesn't replace `lifetime` with another kind, or `supporter` with `registered`.
-- It doesn't add an end date, or move one earlier. It may move one later.
+- It doesn't move an end date earlier, or add one. It may move one later. Programs with a paid edition have one exception, described next.
 
 An admin can still paste in any valid key by hand. The program keeps the previous key, so a change can be undone.
+
+#### When the new key adds an end date
+
+This happens when someone with a free key buys a term license. A program needs this part only once it has a paid edition. Until then, it refuses the key as above.
+
+If the end date is the only thing in the way:
+
+- **When an admin pressed the button,** the program shows the new kind and end date, and says what happens after that date. It installs the key only if the admin agrees.
+- **In the daily check,** the program never installs it. It may tell site admins that a new license is waiting.
+
+If the admin says no, the installed key stays and nothing else changes.
 
 ### When something goes wrong
 
@@ -181,7 +192,7 @@ An admin can still paste in any valid key by hand. The program keeps the previou
 | --- | --- |
 | No answer within 10 seconds | Says Countersign can't be reached, and offers the website and pasting instead |
 | `400` | Shows which form field needs fixing |
-| `404` | Says the registration or key wasn't found. Keeps the installed key |
+| `404` | Says the registration or key wasn't found. Keeps the installed key. A voided license also gets this answer |
 | `429` | Waits as long as the `Retry-After` header says |
 | `500` or higher | Treats it like no answer |
 
